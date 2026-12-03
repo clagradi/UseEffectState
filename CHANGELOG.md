@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.1] - 2026-12-03
+
+### Fixed
+
+- `useEffectState` ignores a previous task's result or error when it settles in the same React
+  batch after `reload()`. The displayed state is preserved until the replacement task settles.
+
 ## [0.2.0] - 2026-11-02
 
 A new version of the runtime: the long-planned `useEffectState`, a layout variant, an abortable

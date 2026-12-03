@@ -320,6 +320,29 @@ describe('useEffectState: reload and setData', () => {
     });
   });
 
+  it.each(['resolve', 'reject'] as const)('ignores a run that settles (%s) in the reload batch', async (outcome) => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    let calls = 0;
+    const { result } = renderHook(() =>
+      useEffectState(() => (++calls === 1 ? first.promise : second.promise), [])
+    );
+
+    await act(async () => {
+      result.current.reload();
+      if (outcome === 'resolve') first.resolve('stale');
+      else first.reject(new Error('stale'));
+      await flushMicrotasks();
+    });
+
+    expect(calls).toBe(2);
+    expect(snapshot(result.current)).toEqual({
+      status: 'pending', data: undefined, error: undefined, isRunning: true, isPlaceholderData: false
+    });
+    await act(async () => second.resolve('fresh'));
+    expect(result.current.data).toBe('fresh');
+  });
+
   it('reload aborts the run in flight at the next commit and ignores its late outcome', async () => {
     const first = deferred<string>();
     const scopes: EffectTaskScope[] = [];
