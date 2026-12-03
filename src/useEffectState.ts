@@ -267,12 +267,12 @@ export function useEffectState<T>(
       }
 
       setState((current) => {
+        // React can batch this outcome with a reload queued before it.
+        if (current.reloads !== reloads) return current;
         const next = adopt(current, committed);
-        // A reload() issued while this run was in flight restarts it next commit.
-        const running = next.reloads !== reloads;
         return ok
-          ? { ...next, status: 'success', data: value as T, error: undefined, placeholder: false, running }
-          : { ...next, status: 'error', error: value, running };
+          ? { ...next, status: 'success', data: value as T, error: undefined, placeholder: false, running: false }
+          : { ...next, status: 'error', error: value, running: false };
       });
     };
 

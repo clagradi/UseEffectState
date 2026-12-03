@@ -1,6 +1,6 @@
 {
   "name": "@clagradi/effect-runtime",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "useEffectState and useEffectTask for React: tiny, dependency-free hooks for async effects that cancel, clean up and race correctly.",
   "license": "MIT",
   "repository": {

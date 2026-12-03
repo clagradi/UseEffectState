@@ -153,7 +153,8 @@ effects of a run, and errors live in `error`.
 
 Outcomes of runs that ended are ignored, so cancelling a run (deps change, `reload()`,
 `enabled: false`, unmount) never produces an `error`. This holds from the moment the change
-commits, even before React runs the effect cleanup that aborts the old run.
+commits, even before React runs the effect cleanup that aborts the old run. If an earlier task
+settles in the same batch after you call `reload()`, its result or error is also ignored.
 
 ## `useEffectTask` and `useLayoutEffectTask`
 
