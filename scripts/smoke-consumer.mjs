@@ -59,6 +59,7 @@ function Probe() {
   }, []);
   lib.useLayoutEffectTask(() => undefined, []);
   const state = lib.useEffectState(async () => 42, []);
+  if (typeof state.cancel !== 'function') throw new Error('Missing useEffectState.cancel');
   const onClick = lib.useEvent(() => state.status);
   return React.createElement('button', { onClick }, state.status);
 }

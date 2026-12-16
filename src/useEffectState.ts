@@ -49,11 +49,17 @@ export type SetEffectStateData<T, TData = T | undefined> = (
 interface EffectStateControls<T, TData> {
   /**
    * Runs the task again with the same deps: the run in flight is aborted at the
-   * next commit and `isRunning` stays `true` until the new run settles. Keeps
-   * `status`, `data` and `error`. Does nothing while disabled. Do not call it
-   * during render.
+   * next commit and `isRunning` stays `true` until the new run settles. Restarts
+   * from idle as pending, otherwise keeps the current outcome. Does nothing while
+   * disabled. Do not call it during render.
    */
   readonly reload: () => void;
+  /**
+   * Stops an in-flight run at the next commit. With no outcome yet, returns
+   * to idle. A refresh keeps its previous result or error. Start again with
+   * reload(), different deps, or by disabling and re-enabling the hook.
+   */
+  readonly cancel: () => void;
   /**
    * Replaces `data` locally (for example an optimistic update): status becomes
    * `'success'`. Does not stop a run in flight, whose outcome replaces the
@@ -118,38 +124,48 @@ interface State<T> {
   readonly placeholder: boolean;
   /** A run whose outcome will be applied is in flight (or starts in this commit). */
   readonly running: boolean;
+  /** A cancelled run stays stopped across unrelated renders and Activity reveals. */
+  readonly cancelled: boolean;
+  /** Placeholder captured on entry, even when keeping the previous key's data. */
+  readonly idleData: T | undefined;
   /** Incremented by `reload()`; part of the effect's dependencies. */
   readonly reloads: number;
+}
+
+function start<T>(state: State<T>): State<T> {
+  return {
+    ...state,
+    enabled: true,
+    cancelled: false,
+    running: true,
+    status: state.status === 'idle' ? 'pending' : state.status
+  };
+}
+
+function stop<T>(state: State<T>, reason: 'cancel' | 'disable'): State<T> {
+  // Manual cancellation leaves the hook enabled so reload() can restart it.
+  const stopped = {
+    ...state,
+    enabled: reason !== 'disable',
+    cancelled: reason === 'cancel',
+    running: false
+  };
+  if (state.status !== 'pending') return stopped;
+
+  // A previous key's result must never leak into idle.
+  return {
+    ...stopped,
+    status: 'idle',
+    data: state.idleData,
+    placeholder: state.idleData !== undefined
+  };
 }
 
 /** Brings `state` to what `slot` asks for. Pure; returns `state` itself when nothing changes. */
 function adopt<T>(state: State<T>, slot: Slot<T>): State<T> {
   if (depsEqual(state.deps, slot.deps)) {
-    if (state.enabled === slot.enabled) {
-      return state;
-    }
-
-    if (slot.enabled) {
-      return {
-        ...state,
-        enabled: true,
-        running: true,
-        status: state.status === 'idle' ? 'pending' : state.status
-      };
-    }
-
-    // Disabled with the same deps: an outcome is kept, anything else falls back
-    // to the placeholder (kept data never shows under 'idle').
-    return state.status === 'pending'
-      ? {
-          ...state,
-          enabled: false,
-          running: false,
-          status: 'idle',
-          data: slot.placeholder,
-          placeholder: slot.placeholder !== undefined
-        }
-      : { ...state, enabled: false, running: false };
+    if (state.enabled === slot.enabled) return state;
+    return slot.enabled ? start(state) : stop(state, 'disable');
   }
 
   const data =
@@ -163,6 +179,8 @@ function adopt<T>(state: State<T>, slot: Slot<T>): State<T> {
     error: undefined,
     placeholder: data !== undefined,
     running: slot.enabled,
+    cancelled: false,
+    idleData: slot.placeholder,
     reloads: state.reloads
   };
 }
@@ -172,7 +190,7 @@ function adopt<T>(state: State<T>, slot: Slot<T>): State<T> {
  *
  * Same run semantics as `useEffectTask` (per-run AbortSignal, LIFO cleanups,
  * stale outcomes ignored), plus `status`, `data`, `error`, `isRunning`,
- * `isPlaceholderData`, `reload()` and `setData()`. When `deps` change, the
+ * `isPlaceholderData`, `reload()`, `cancel()` and `setData()`. When `deps` change, the
  * hook is `pending` in that very render, so a previous result is never shown
  * as the result for new deps. Deps are compared with `Object.is` like
  * `useEffect`'s: a dependency recreated on every render makes React stop with
@@ -225,6 +243,8 @@ export function useEffectState<T>(
     error: undefined,
     placeholder: slot.placeholder !== undefined,
     running: enabled,
+    cancelled: false,
+    idleData: slot.placeholder,
     reloads: 0
   }));
 
@@ -239,9 +259,10 @@ export function useEffectState<T>(
   }
 
   const reloads = view.reloads;
+  const shouldRun = enabled && !view.cancelled;
 
   useEffect(() => {
-    if (!enabled) {
+    if (!shouldRun) {
       return undefined;
     }
 
@@ -250,7 +271,8 @@ export function useEffectState<T>(
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setState((current) => {
       const next = adopt(current, slot);
-      return next.running ? next : { ...next, running: true };
+      // A child effect can queue cancel() before this effect runs.
+      return next.cancelled || next.running ? next : { ...next, running: true };
     });
 
     const run = createRun(++runIdRef.current, (error) => {
@@ -267,12 +289,13 @@ export function useEffectState<T>(
       }
 
       setState((current) => {
-        // React can batch this outcome with a reload queued before it.
-        if (current.reloads !== reloads) return current;
-        const next = adopt(current, committed);
+        // A cancel or reload may already be queued in this React batch.
+        if (current.cancelled || current.reloads !== reloads) return current;
+        // The captured placeholder is no longer needed after the first outcome.
+        const next = { ...adopt(current, committed), idleData: undefined, running: false };
         return ok
-          ? { ...next, status: 'success', data: value as T, error: undefined, placeholder: false, running: false }
-          : { ...next, status: 'error', error: value, running: false };
+          ? { ...next, status: 'success', data: value as T, error: undefined, placeholder: false }
+          : { ...next, status: 'error', error: value };
       });
     };
 
@@ -295,7 +318,7 @@ export function useEffectState<T>(
     // React stores the latest committed effect callback, so `task` is always the
     // committed one; `deps` are the caller's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, enabled, reloads]);
+  }, [...deps, shouldRun, reloads]);
 
   // Stable for the lifetime of the component (state is never discarded).
   const [actions] = useState(() => ({
@@ -303,7 +326,14 @@ export function useEffectState<T>(
       const committed = committedRef.current;
       setState((current) => {
         const next = adopt(current, committed);
-        return next.enabled ? { ...next, running: true, reloads: next.reloads + 1 } : current;
+        return next.enabled ? { ...start(next), reloads: next.reloads + 1 } : current;
+      });
+    },
+    cancel: (): void => {
+      const committed = committedRef.current;
+      setState((current) => {
+        const next = adopt(current, committed);
+        return next.running ? stop(next, 'cancel') : current;
       });
     },
     setData: (value: T | ((previous: T | undefined) => T)): void => {
@@ -317,7 +347,7 @@ export function useEffectState<T>(
           return current;
         }
 
-        return { ...next, status: 'success', data, error: undefined, placeholder: false };
+        return { ...next, status: 'success', data, error: undefined, placeholder: false, idleData: undefined };
       });
     }
   }));
@@ -331,6 +361,7 @@ export function useEffectState<T>(
         isRunning: view.running,
         isPlaceholderData: view.placeholder,
         reload: actions.reload,
+        cancel: actions.cancel,
         setData: actions.setData
       }) as EffectState<T>,
     [view.status, view.data, view.error, view.running, view.placeholder, actions]

@@ -48,10 +48,14 @@ export function UserProfileDemo() {
         </span>
         {user.isRunning ? <span className="spinner" aria-label="running" /> : null}
         <button type="button" onClick={user.reload}>
-          Reload
+          {user.status === 'idle' ? 'Try again' : 'Reload'}
+        </button>
+        <button type="button" onClick={user.cancel} disabled={!user.isRunning}>
+          Cancel
         </button>
       </div>
 
+      {user.status === 'idle' ? <p className="muted">Request cancelled.</p> : null}
       {user.status === 'pending' ? <p className="muted">Loading user #{userId}…</p> : null}
       {user.status === 'error' ? (
         <p className="error" role="alert">

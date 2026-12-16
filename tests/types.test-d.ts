@@ -83,6 +83,7 @@ export function useTypeTests(id: number): void {
     expectTypeOf(previous).toEqualTypeOf<User | undefined>();
     return { id: 1, name: 'x' };
   });
+  expectTypeOf(user.cancel).toEqualTypeOf<() => void>();
   expectTypeOf(user.reload).toEqualTypeOf<() => void>();
   expectTypeOf(user.isRunning).toEqualTypeOf<boolean>();
   expectTypeOf(user.isPlaceholderData).toEqualTypeOf<boolean>();

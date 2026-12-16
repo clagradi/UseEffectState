@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- `useEffectState` now returns a stable `cancel()` function. Stop a pending request and return
+  to `idle`, or cancel a refresh and keep the previous data or error. Call `reload()` to try
+  again. The profile demo includes both controls.
+- Projects that construct their own `EffectState` objects, including test doubles, should
+  add a `cancel: () => void` member.
+
+### Fixed
+
+- Disabling a pending task restores the placeholder captured for its dependencies, even if a
+  later render supplied another value.
+- Rejected async cleanups follow the same error path as synchronous failures. Cleanups
+  still start in reverse order without blocking the next run. If `onError` rejects, the
+  runtime reports both the original error and the handler failure.
+- `sleep(ms)` honors delays longer than 2,147,483,647 ms and remains abortable throughout.
+
 ## [0.2.1] - 2026-12-03
 
 ### Fixed

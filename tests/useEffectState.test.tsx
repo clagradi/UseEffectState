@@ -455,6 +455,141 @@ describe('useEffectState: reload and setData', () => {
   });
 });
 
+describe('useEffectState: cancel', () => {
+  it.each(['resolve', 'reject'] as const)('drops a %s in the cancel batch and can reload', async (outcome) => {
+    const gate = deferred<string>();
+    const scopes: EffectTaskScope[] = [];
+    const cleanup = vi.fn();
+    const { result, rerender, unmount } = renderHook(() =>
+      useEffectState((scope) => {
+        scopes.push(scope);
+        scope.onCleanup(cleanup);
+        return scopes.length === 1 ? gate.promise : 'fresh';
+      }, [])
+    );
+    const { cancel, reload } = result.current;
+
+    await act(async () => {
+      cancel();
+      if (outcome === 'resolve') gate.resolve('stale');
+      else gate.reject(new Error('stale'));
+      await flushMicrotasks();
+    });
+
+    expect(scopes[0]?.signal.aborted).toBe(true);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(snapshot(result.current)).toEqual({
+      status: 'idle', data: undefined, error: undefined, isRunning: false, isPlaceholderData: false
+    });
+    act(() => cancel());
+    rerender();
+    expect(scopes).toHaveLength(1);
+    act(() => reload());
+    expect(result.current.cancel).toBe(cancel);
+    expect(scopes).toHaveLength(2);
+    expect(result.current.data).toBe('fresh');
+    act(() => cancel());
+    expect(scopes[1]?.signal.aborted).toBe(false);
+    unmount();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps idle consistent when a child cancels before the parent effect runs', () => {
+    const gate = deferred<string>();
+    function Child({ cancel }: { cancel: () => void }) {
+      useEffect(() => cancel(), [cancel]);
+      return null;
+    }
+    function Parent() {
+      const state = useEffectState(() => gate.promise, []);
+      return (
+        <>
+          <Child cancel={state.cancel} />
+          <output>{state.status}/{String(state.isRunning)}</output>
+        </>
+      );
+    }
+
+    render(<StrictMode><Parent /></StrictMode>);
+    expect(screen.getByRole('status').textContent).toBe('idle/false');
+  });
+
+  it('discards kept data on cancel and restarts on a new key or re-enable', async () => {
+    const gate = deferred<string>();
+    const calls: number[] = [];
+    const { result, rerender } = renderHook(
+      ({ id, enabled, seed }) => useEffectState(() => {
+        calls.push(id);
+        return id === 1 ? 'one' : gate.promise;
+      }, [id], { enabled, placeholderData: seed, keepPreviousData: true }),
+      { initialProps: { id: 1, enabled: true, seed: 'A' } }
+    );
+
+    rerender({ id: 2, enabled: true, seed: 'B' });
+    expect(result.current.data).toBe('one');
+    rerender({ id: 2, enabled: true, seed: 'changed' });
+    act(() => result.current.cancel());
+    expect(snapshot(result.current)).toEqual({
+      status: 'idle', data: 'B', error: undefined, isRunning: false, isPlaceholderData: true
+    });
+    rerender({ id: 3, enabled: true, seed: 'C' });
+    expect(result.current.status).toBe('pending');
+    act(() => result.current.cancel());
+    rerender({ id: 3, enabled: false, seed: 'C' });
+    act(() => {
+      result.current.reload();
+      result.current.cancel();
+    });
+    expect(result.current.status).toBe('idle');
+    rerender({ id: 3, enabled: true, seed: 'C' });
+    expect(calls).toEqual([1, 2, 3, 3]);
+    await act(async () => gate.resolve('three'));
+    expect(result.current.data).toBe('three');
+  });
+
+  it.each(['success', 'error'])('keeps the previous %s on a cancelled refresh', async (status) => {
+    const gate = deferred<string>();
+    const error = new Error('failed');
+    const { result } = renderHook(() => useEffectState(({ runId }) => {
+      if (runId > 1) return gate.promise;
+      if (status === 'error') throw error;
+      return 'one';
+    }, []));
+    const previous = snapshot(result.current);
+
+    act(() => result.current.reload());
+    expect(result.current.isRunning).toBe(true);
+    act(() => result.current.cancel());
+    await act(async () => gate.resolve('late'));
+    expect(snapshot(result.current)).toEqual(previous);
+  });
+
+  it('honours the last batched control and preserves local edits', () => {
+    const scopes: EffectTaskScope[] = [];
+    const gate = deferred<string>();
+    const { result } = renderHook(() => useEffectState((scope) => {
+      scopes.push(scope);
+      return gate.promise;
+    }, []));
+    const { cancel, reload, setData } = result.current;
+    act(() => {
+      cancel();
+      reload();
+    });
+    expect(result.current.status).toBe('pending');
+    expect(scopes).toHaveLength(2);
+    act(() => {
+      reload();
+      setData('local');
+      cancel();
+    });
+    expect(scopes).toHaveLength(2);
+    expect(scopes[1]?.signal.aborted).toBe(true);
+    expect(result.current.data).toBe('local');
+    expect(result.current.isRunning).toBe(false);
+  });
+});
+
 describe('useEffectState: options', () => {
   it('enabled=false does not run; enabling starts a run in the same render', async () => {
     const task = vi.fn(async () => 'ok');
@@ -563,6 +698,20 @@ describe('useEffectState: options', () => {
       isRunning: false,
       isPlaceholderData: false
     });
+  });
+
+  it('restores the original placeholder when disabled during a pending load', () => {
+    const gate = deferred<string>();
+    const { result, rerender } = renderHook(
+      ({ enabled, seed }) =>
+        useEffectState(() => gate.promise, [], { enabled, placeholderData: seed }),
+      { initialProps: { enabled: true, seed: 'initial' } }
+    );
+
+    rerender({ enabled: false, seed: 'changed' });
+    expect(result.current.status).toBe('idle');
+    expect(result.current.data).toBe('initial');
+    expect(result.current.isPlaceholderData).toBe(true);
   });
 
   it('placeholderData is captured for each new set of deps', async () => {
