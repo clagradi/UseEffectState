@@ -20,7 +20,8 @@ function UserCard({ userId }: { userId: string }) {
   }, [userId]);
 
   if (user.status === 'error') return <ErrorMessage error={user.error} retry={user.reload} />;
-  if (user.status !== 'success') return <Spinner />;
+  if (user.status === 'pending') return <button onClick={user.cancel}>Cancel loading</button>;
+  if (user.status === 'idle') return <button onClick={user.reload}>Try again</button>;
   return <Profile user={user.data} refreshing={user.isRunning} />; // user.data: User
 }
 ```
@@ -108,12 +109,13 @@ dependency recreated on every render (an inline object, array or function) makes
 
 | Field               | Type                                          | Description                                                                                         |
 | ------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `status`            | `'idle' \| 'pending' \| 'success' \| 'error'` | Outcome for the **current deps**. `pending`: no outcome yet. `idle`: disabled and no outcome.        |
+| `status`            | `'idle' \| 'pending' \| 'success' \| 'error'` | Outcome for the **current deps**. `pending`: no outcome yet. `idle`: disabled or cancelled before an outcome.        |
 | `data`              | `T \| undefined`                              | Latest result, or a stand-in (see `isPlaceholderData`). Typed `T` when `status === 'success'`.       |
 | `error`             | `unknown`                                     | The error when `status === 'error'`, otherwise `undefined`.                                          |
 | `isRunning`         | `boolean`                                     | A run whose outcome will be applied is in flight: first run, deps change or `reload()`.             |
 | `isPlaceholderData` | `boolean`                                     | `data` is a stand-in (`placeholderData`, or the previous deps' data kept by `keepPreviousData`).    |
-| `reload()`          | `() => void`                                  | Runs the task again with the same deps (the run in flight is aborted at the next commit). Keeps `status`, `data` and `error` until the new run settles. Does nothing while disabled. |
+| `reload()`          | `() => void`                                  | Runs the task again with the same deps (the run in flight is aborted at the next commit). Restarts from `idle` as `pending`, otherwise preserves the current outcome. Does nothing while disabled. |
+| `cancel()`          | `() => void`                                  | Aborts the in-flight run at the next commit. Does nothing if no run is in progress. |
 | `setData()`         | `(value \| (previous) => value) => void`       | Replaces `data` locally (optimistic updates): `status` becomes `success`. A run in flight still replaces it when it settles. |
 
 `status` and `isRunning` are independent on purpose: during `reload()` you keep showing the data
@@ -146,15 +148,20 @@ effects of a run, and errors live in `error`.
 | run resolves                       | `success`                                    | result                                            | `false`     |
 | run rejects                        | `error`                                      | unchanged                                         | `false`     |
 | deps change (same render)          | `pending`                                    | `placeholderData`, or the data on screen with `keepPreviousData` | `true` |
-| `reload()`                         | unchanged                                    | unchanged                                         | `true`      |
+| `reload()` while enabled           | `pending` if `idle`, otherwise unchanged       | unchanged                                         | `true`      |
+| `cancel()` during a run            | `idle` if `pending`, otherwise unchanged       | captured placeholder if pending, otherwise unchanged | `false` |
 | `setData(v)`                       | `success`                                    | `v`                                               | unchanged   |
 | `enabled: false`                   | `idle` if `pending`, otherwise unchanged      | `placeholderData` if it was `pending`, otherwise unchanged | `false` |
 | `enabled: true` again              | `pending` if `idle`, otherwise unchanged     | unchanged                                         | `true`      |
 
-Outcomes of runs that ended are ignored, so cancelling a run (deps change, `reload()`,
-`enabled: false`, unmount) never produces an `error`. This holds from the moment the change
-commits, even before React runs the effect cleanup that aborts the old run. If an earlier task
-settles in the same batch after you call `reload()`, its result or error is also ignored.
+Use `cancel()` to stop one request. Cancelling an initial load returns to `idle` and drops any
+data carried over from other dependencies. Cancelling a refresh keeps the last result or error.
+The hook stays stopped until you call `reload()`, change the dependencies, or disable and
+re-enable it. Use `enabled: false` to prevent new requests across dependency changes.
+
+Late results and errors are ignored even if the task ignores its signal or settles in the same
+React batch after `cancel()` or `reload()`. Pass `signal` to the underlying operation to stop
+the work itself. When you call both controls in one batch, the last call wins.
 
 ## `useEffectTask` and `useLayoutEffectTask`
 
@@ -196,7 +203,7 @@ useEffectTask(async ({ signal, commit }) => {
 ## The task scope
 
 All hooks pass the same scope to the task. A *run* starts when the effect fires and ends when it is
-disposed: deps change, `reload()`, `enabled: false`, `<Activity>` hiding the component, or unmount.
+disposed: deps change, `reload()`, `cancel()`, `enabled: false`, `<Activity>` hiding the component, or unmount.
 Its members are plain functions, so destructuring them is safe.
 
 | Member          | Description                                                                                                                         |
@@ -220,6 +227,10 @@ useEffectTask(async ({ signal, onCleanup }) => {
   return () => subscription.unsubscribe();     // runs first
 }, []);
 ```
+
+An async cleanup starts in the same reverse order. React can start the next run before the
+cleanup finishes. If the cleanup rejects, its error follows the same path as a synchronous
+cleanup failure. If an async `onError` itself rejects, the runtime reports both errors.
 
 ## `useEvent`
 
@@ -302,9 +313,10 @@ const report = useEffectState(({ signal }) => buildReport(request!, { signal }),
   enabled: request !== null
 });
 
-// A new request object starts a new run; clearing it cancels.
+// Generate starts a new request. Retry reuses the same parameters.
 <button onClick={() => setRequest({ from, to })}>Generate</button>;
-<button onClick={() => setRequest(null)} disabled={!report.isRunning}>Cancel</button>;
+<button onClick={report.cancel} disabled={!report.isRunning}>Cancel</button>;
+<button onClick={report.reload} disabled={!request || report.isRunning}>Retry</button>;
 ```
 
 ### Retry with backoff
@@ -392,7 +404,7 @@ if (user.status === 'error') throw user.error;
 - **SSR and hydration**: effects never run on the server. `useEffectState` renders `pending` (or
   `idle` when disabled) with `placeholderData`, so hydration matches; the task starts on the client.
 - **`<Activity mode="hidden">`** (React 19.2+): hiding a subtree ends its runs (signal aborted,
-  cleanups run) while state is preserved; showing it again starts a new run without a `pending`
+  cleanups run) while state is preserved; showing it again restarts enabled, uncancelled work without a `pending`
   flash (`isRunning` turns `true` one commit after the reveal).
 - **Errors**: cancellation never produces errors: anything from runs that already ended is ignored
   (many libraries reject with their own error type when aborted, such as axios' `CanceledError`).

@@ -49,7 +49,12 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
 
   const runCleanup = (cleanup: EffectTaskCleanup): void => {
     try {
-      cleanup();
+      const output: unknown = cleanup();
+      if (isPromiseLike(output)) {
+        // A void-returning callback may still be async. Disposal stays synchronous,
+        // while a later rejection follows the same error path as a thrown cleanup.
+        Promise.resolve(output).catch(reportCleanupError);
+      }
     } catch (error) {
       reportCleanupError(error);
     }
@@ -111,13 +116,23 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
 
       signal.addEventListener('abort', onAbort, { once: true });
 
-      if (ms !== Infinity) {
-        const delay = Math.min(Math.max(Number(ms) || 0, 0), MAX_TIMEOUT);
+      // Chain long delays instead of resolving early at the host timer limit.
+      // Only one timer is live, so abort also works between chunks.
+      let remaining = Math.max(Number(ms) || 0, 0);
+      const schedule = (): void => {
+        const delay = Math.min(remaining, MAX_TIMEOUT);
+        remaining -= delay;
         timer = setTimeout(() => {
+          if (remaining > 0) {
+            schedule();
+            return;
+          }
           signal.removeEventListener('abort', onAbort);
           resolve();
         }, delay);
-      }
+      };
+
+      if (remaining !== Infinity) schedule();
     });
 
   const scope: EffectTaskScope = {

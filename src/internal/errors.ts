@@ -94,12 +94,20 @@ export function reportError(
   const labelled = debugName !== undefined && debugName !== '';
 
   if (onError) {
-    try {
-      onError(error);
-      return;
-    } catch (handlerError) {
+    const reportHandlerFailure = (handlerError: unknown): void => {
       // Report both: the handler's own failure and the error it failed to handle.
       reportUnhandled(handlerError, `${prefix}: onError threw while handling an error`, labelled);
+      reportUnhandled(error, prefix, labelled);
+    };
+
+    try {
+      // TypeScript permits async functions where a void callback is expected.
+      // Observe their result without delaying task disposal or error delivery.
+      Promise.resolve(onError(error)).catch(reportHandlerFailure);
+      return;
+    } catch (handlerError) {
+      reportHandlerFailure(handlerError);
+      return;
     }
   }
 

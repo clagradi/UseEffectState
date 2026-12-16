@@ -15,7 +15,7 @@ export type EffectTaskCleanup = () => void;
  * `({ signal, commit, onCleanup }) => ...`.
  *
  * A *run* starts when the effect fires (mount, deps change, reload) and ends
- * when it is disposed (deps change, reload, unmount, or the hook is disabled).
+ * when it is disposed (deps change, reload, cancellation, unmount, or the hook is disabled).
  */
 export interface EffectTaskScope {
   /**
@@ -37,6 +37,8 @@ export interface EffectTaskScope {
    * registration (LIFO) when the run ends; registering after the run ended runs
    * it immediately. Returns a function that runs this cleanup early (at most
    * once) and unregisters it, for resources released before the run ends.
+   * Async cleanups start in the same order. Rejections are reported without
+   * waiting for cleanup to finish.
    */
   readonly onCleanup: (fn: EffectTaskCleanup) => () => void;
   /**

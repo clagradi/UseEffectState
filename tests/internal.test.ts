@@ -100,6 +100,48 @@ describe('reportError', () => {
     expect(consoleWarn).toHaveBeenCalledWith('[effect-runtime] useEffectTask task failed (UserCard):', error);
   });
 
+  it('reports the original error and an async onError rejection', async () => {
+    const reported = vi.fn();
+    (globalThis as unknown as GlobalWithReportError).reportError = reported;
+    const error = new Error('original');
+    const handlerError = new Error('async handler');
+
+    reportError(error, 'label', undefined, async () => {
+      throw handlerError;
+    });
+    await Promise.resolve();
+
+    expect(reported.mock.calls).toEqual([[handlerError], [error]]);
+  });
+
+  it('accepts a fulfilled async onError without reporting it as unhandled', async () => {
+    const reported = vi.fn();
+    (globalThis as unknown as GlobalWithReportError).reportError = reported;
+    const error = new Error('handled');
+    const handler = vi.fn(async () => undefined);
+
+    reportError(error, 'label', undefined, handler);
+    await Promise.resolve();
+
+    expect(handler).toHaveBeenCalledWith(error);
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('observes a rejecting thenable returned by onError', async () => {
+    const reported = vi.fn();
+    (globalThis as unknown as GlobalWithReportError).reportError = reported;
+    const error = new Error('original');
+    const handlerError = new Error('thenable handler');
+
+    reportError(error, 'label', undefined, () => ({
+      then: (_resolve: unknown, reject: (reason: unknown) => void) => reject(handlerError)
+    }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(reported.mock.calls).toEqual([[handlerError], [error]]);
+  });
+
   it("uses React Native's ErrorUtils.reportError when there is no global reportError", () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const nativeReport = vi.fn();
@@ -167,6 +209,64 @@ describe('createRun', () => {
     expect(reported).toEqual([failure]);
   });
 
+  it.each(['dispose', 'early', 'late'] as const)(
+    'reports async cleanup rejections after %s cleanup',
+    async (mode) => {
+      const reported = vi.fn();
+      const run = createRun(1, reported);
+      const error = new Error('async cleanup');
+      const cleanup = vi.fn(async () => { throw error; });
+
+      if (mode === 'late') run.dispose();
+      const release = run.scope.onCleanup(cleanup);
+      if (mode === 'early') release();
+      run.dispose();
+      release();
+      await Promise.resolve();
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveBeenCalledExactlyOnceWith(error);
+    }
+  );
+
+  it('starts async cleanups in LIFO order without waiting for them', async () => {
+    const reported = vi.fn();
+    const run = createRun(1, reported);
+    const order: string[] = [];
+    let finish!: () => void;
+    run.addCleanup(() => { order.push('first'); });
+    run.addCleanup(async () => {
+      order.push('second start');
+      await new Promise<void>((resolve) => { finish = resolve; });
+      order.push('second finish');
+    });
+    run.dispose();
+
+    expect(order).toEqual(['second start', 'first']);
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['second start', 'first', 'second finish']);
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('reports cleanup thenable rejections and continues other cleanups', async () => {
+    const reported = vi.fn();
+    const run = createRun(1, reported);
+    const earlier = vi.fn();
+    const error = new Error('thenable cleanup');
+    run.addCleanup(earlier);
+    run.addCleanup(() => ({
+      then: (_resolve: unknown, reject: (reason: unknown) => void) => reject(error)
+    }));
+    run.dispose();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(earlier).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledExactlyOnceWith(error);
+  });
+
   it('aborts with a library AbortError and runs cleanups registered after the end at once', () => {
     const run = createRun(1, () => undefined);
     run.dispose();
@@ -193,6 +293,27 @@ describe('createRun', () => {
     const run = createRun(1, () => undefined);
     await expect(run.scope.sleep(-10)).resolves.toBeUndefined();
     await expect(run.scope.sleep(Number.NaN)).resolves.toBeUndefined();
+  });
+
+  it('waits the full delay beyond the timer limit and can abort a later chunk', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = createRun(1, vi.fn());
+      const limit = 2_147_483_647;
+      const done = vi.fn();
+      const first = run.scope.sleep(limit + 20).then(done);
+      const second = run.scope.sleep(limit + 40);
+      await vi.advanceTimersByTimeAsync(limit + 19);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await first;
+      expect(done).toHaveBeenCalledOnce();
+      run.dispose();
+      await expect(second).rejects.toBe(run.signal.reason);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sleep(Infinity) only settles when the run ends', async () => {
