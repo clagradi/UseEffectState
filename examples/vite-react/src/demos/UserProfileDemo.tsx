@@ -2,22 +2,38 @@ import { useState } from 'react';
 import { useEffectState } from '@clagradi/effect-runtime';
 import { api, userIds } from '../api';
 
+type Scenario = 'normal' | 'slow' | 'fail';
+
 export function UserProfileDemo() {
   const [userId, setUserId] = useState(1);
-  const [failRate, setFailRate] = useState(0);
+  const [scenario, setScenario] = useState<Scenario>('normal');
 
   const user = useEffectState(
-    ({ signal }) => api.getUser(userId, { signal, latency: [400, 1200], failRate }),
-    [userId, failRate]
+    ({ signal }) =>
+      api.getUser(userId, {
+        signal,
+        latency: scenario === 'slow' ? [3000, 3000] : [400, 850],
+        failRate: scenario === 'fail' ? 1 : 0
+      }),
+    [userId],
+    { timeoutMs: 1500 }
   );
+
+  // Only the user ID changes whose data this is. A refresh uses the new
+  // scenario from the same commit, so the existing profile stays visible.
+  function refresh(next: Scenario) {
+    setScenario(next);
+    user.reload();
+  }
+
+  const timedOut = user.error instanceof Error && user.error.name === 'TimeoutError';
 
   return (
     <article className="demo-card">
       <h2>useEffectState</h2>
       <p>
-        The task&apos;s result becomes state. Switching users aborts the running request, and the
-        hook reports <code>pending</code> in the same render, so the previous user is never shown
-        for the new id.
+        Try a slow refresh. The request takes 3 seconds, but <code>timeoutMs</code> stops it
+        after 1.5 seconds. The last profile stays visible while you retry.
       </p>
 
       <div className="row" role="group" aria-label="User">
@@ -26,29 +42,29 @@ export function UserProfileDemo() {
             key={id}
             type="button"
             className={id === userId ? 'selected' : undefined}
-            onClick={() => setUserId(id)}
+            aria-pressed={id === userId}
+            onClick={() => {
+              setScenario('normal');
+              setUserId(id);
+            }}
           >
             #{id}
           </button>
         ))}
       </div>
 
-      <label>
-        <input
-          type="checkbox"
-          checked={failRate > 0}
-          onChange={(event) => setFailRate(event.target.checked ? 1 : 0)}
-        />
-        Make requests fail
-      </label>
+      <div className="row" role="group" aria-label="Simulate a request">
+        <button type="button" onClick={() => refresh('slow')}>Slow refresh</button>
+        <button type="button" onClick={() => refresh('fail')}>Simulate error</button>
+      </div>
 
       <div className="status-line">
-        <span className={`badge ${user.status}`} data-testid="profile-status">
-          {user.status}
+        <span className={`badge ${user.isRunning ? 'pending' : user.status}`} role="status" data-testid="profile-status">
+          {user.isRunning && user.status !== 'pending' ? 'refreshing' : user.status}
         </span>
         {user.isRunning ? <span className="spinner" aria-label="running" /> : null}
-        <button type="button" onClick={user.reload}>
-          {user.status === 'idle' ? 'Try again' : 'Reload'}
+        <button type="button" className="accent" onClick={() => refresh('normal')}>
+          {!user.isRunning && (user.status === 'idle' || user.status === 'error') ? 'Retry' : 'Reload'}
         </button>
         <button type="button" onClick={user.cancel} disabled={!user.isRunning}>
           Cancel
@@ -57,9 +73,11 @@ export function UserProfileDemo() {
 
       {user.status === 'idle' ? <p className="muted">Request cancelled.</p> : null}
       {user.status === 'pending' ? <p className="muted">Loading user #{userId}…</p> : null}
-      {user.status === 'error' ? (
+      {user.status === 'error' && !user.isRunning ? (
         <p className="error" role="alert">
-          {user.error instanceof Error ? user.error.message : String(user.error)}
+          {timedOut
+            ? 'Timed out after 1.5 seconds. Retry to load at normal speed.'
+            : user.error instanceof Error ? user.error.message : String(user.error)}
         </p>
       ) : null}
       {user.data ? (

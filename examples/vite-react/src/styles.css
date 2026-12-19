@@ -87,7 +87,7 @@ code {
 .demo-grid {
   display: grid;
   gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   align-items: start;
 }
 
@@ -152,6 +152,11 @@ button:hover {
   border-color: var(--accent);
 }
 
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 button.selected,
 button.accent {
   background: var(--accent);
@@ -173,6 +178,7 @@ button.ghost {
 
 .status-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin: 12px 0;
@@ -200,6 +206,7 @@ button.ghost {
 }
 
 .badge.error,
+.badge.timeout,
 .badge.failed {
   color: var(--error);
   background: var(--error-bg);
@@ -236,14 +243,15 @@ button.ghost {
   color: var(--muted);
 }
 
-.error {
+.demo-card p.error {
   color: var(--error);
   margin: 8px 0;
 }
 
 .profile {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
+  overflow-wrap: anywhere;
   gap: 4px 12px;
   margin: 0;
 }

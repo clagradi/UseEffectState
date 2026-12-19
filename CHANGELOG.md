@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- Set `timeoutMs` on `useEffectState`, `useEffectTask` or `useLayoutEffectTask` to bound each
+  async run. A timeout aborts the signal, runs cleanups and reports a `TimeoutError`, even if
+  the underlying promise ignores cancellation. The option is off by default.
+- A timed-out refresh preserves the displayed data. Use `reload()` to try again with a fresh
+  timer. For subscriptions the timer ends when async setup completes.
+- The profile playground includes a slow refresh, a retry and a network log that distinguishes
+  timeouts from cancellations.
+
+### Fixed
+
+- A superseded scope now rejects stale writes through `commit()` and returns `false` from
+  `isActive()` before child layout effects run. Abort and cleanup retain their usual React timing.
+  Rendering a replacement that suspends or gets discarded leaves the current scope live.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

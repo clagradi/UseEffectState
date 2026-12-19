@@ -25,7 +25,9 @@ npm run smoke:consumer
 ## Demos
 
 - **Race lab**: naive `useEffect` + `useState` vs `useEffectState` with out-of-order responses.
-- **useEffectState**: `status` / `data` / `error` / `isRunning`, `reload()`, `cancel()`, simulated failures.
+- **useEffectState**: select a profile, then choose **Slow refresh** to trigger a 1.5 second
+  timeout on a 3 second request. The previous profile remains visible. Try **Retry** to
+  recover or **Cancel** to stop a pending request without an error.
 - **Debounced search**: `await sleep(300)` + `enabled` + `placeholderData` + `keepPreviousData` (+ `isPlaceholderData`).
 - **Polling loop**: `useEffectTask` with a `for (;;)` loop, `commit()` and `sleep()`.
 - **useEvent**: an interval created once that always sees the latest state.

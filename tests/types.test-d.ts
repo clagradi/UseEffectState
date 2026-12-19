@@ -54,6 +54,7 @@ export function useTypeTests(id: number): void {
   // T comes from the task: an empty-array placeholder does not become never[].
   const users = useEffectState(async ({ signal }) => [await fetchUser(id, signal)], [id], {
     placeholderData: [],
+    timeoutMs: 2000,
     keepPreviousData: true
   });
   expectTypeOf(users.data).toEqualTypeOf<User[]>();
@@ -74,6 +75,7 @@ export function useTypeTests(id: number): void {
   // Options accept explicit undefined (exactOptionalPropertyTypes-friendly) and readonly deps.
   useEffectState(async () => 1, [id] as const, {
     enabled: undefined,
+    timeoutMs: undefined,
     placeholderData: undefined,
     keepPreviousData: undefined
   });
@@ -95,6 +97,12 @@ export function useTypeTests(id: number): void {
     await fetchUser(id, signal);
   }, [id] as const);
   useEffectTask(async () => () => undefined, []);
+  useEffectTask(async () => undefined, [id], { timeoutMs: 500 });
+  useLayoutEffectTask(async () => undefined, [id], { timeoutMs: 500 });
+  // @ts-expect-error -- milliseconds are a number, not a duration string.
+  useEffectState(async () => 1, [], { timeoutMs: '1s' });
+  // @ts-expect-error -- a timeout is configured in milliseconds.
+  useEffectTask(async () => undefined, [id], { timeoutMs: true });
   useEffectTask(
     ({ commit, signal }) => fetchUser(id, signal).then(() => commit(() => undefined)),
     [id]

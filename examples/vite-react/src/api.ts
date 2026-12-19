@@ -18,7 +18,7 @@ const USERS: User[] = [
   { id: 6, name: 'Margaret Hamilton', email: 'margaret@example.com', company: 'NASA' }
 ];
 
-export type RequestStatus = 'pending' | 'done' | 'aborted' | 'failed';
+export type RequestStatus = 'pending' | 'done' | 'aborted' | 'timeout' | 'failed';
 
 export interface RequestLogEntry {
   id: number;
@@ -86,7 +86,7 @@ function simulateRequest<T>(label: string, produce: () => T, options: RequestOpt
     };
 
     if (signal?.aborted) {
-      finish('aborted');
+      finish(signal.reason?.name === 'TimeoutError' ? 'timeout' : 'aborted');
       reject(signal.reason ?? createAbortError());
       return;
     }
@@ -96,7 +96,7 @@ function simulateRequest<T>(label: string, produce: () => T, options: RequestOpt
 
     const onAbort = (): void => {
       clearTimeout(timer);
-      finish('aborted');
+      finish(signal?.reason?.name === 'TimeoutError' ? 'timeout' : 'aborted');
       reject(signal?.reason ?? createAbortError());
     };
 

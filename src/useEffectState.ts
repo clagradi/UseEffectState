@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { depsEqual } from './internal/deps';
 import { useCommitPhaseEffect } from './internal/environment';
 import { reportError } from './internal/errors';
-import { createRun, isPromiseLike } from './internal/run';
+import { isPromiseLike } from './internal/run';
+import { useRunFactory } from './internal/useRunFactory';
 import type { DependencyList, EffectTaskScope } from './types';
 
 export type EffectStateStatus = 'idle' | 'pending' | 'success' | 'error';
@@ -21,6 +22,12 @@ export type EffectStateTask<T> = (scope: EffectTaskScope) => T | PromiseLike<T>;
 type NoInferFrom<T> = [T][T extends unknown ? 0 : never];
 
 export interface UseEffectStateOptions<T> {
+  /**
+   * Maximum wait for each async result, in milliseconds. A timeout aborts
+   * the run, cleans up and stores a TimeoutError without clearing data.
+   * Only positive finite numbers enable it. Sampled when the task starts.
+   */
+  timeoutMs?: number | undefined;
   /**
    * When `false`, the task does not run: a run in flight is aborted, `reload()`
    * does nothing and `pending` becomes `idle`. Defaults to `true`; any other
@@ -229,7 +236,6 @@ export function useEffectState<T>(
 
   // What the latest *committed* render asks for (never a discarded render).
   const committedRef = useRef(slot);
-  const runIdRef = useRef(0);
 
   useCommitPhaseEffect(() => {
     committedRef.current = slot;
@@ -260,6 +266,8 @@ export function useEffectState<T>(
 
   const reloads = view.reloads;
   const shouldRun = enabled && !view.cancelled;
+  const runDeps = [...deps, shouldRun, reloads];
+  const createRun = useRunFactory(runDeps);
 
   useEffect(() => {
     if (!shouldRun) {
@@ -275,16 +283,15 @@ export function useEffectState<T>(
       return next.cancelled || next.running ? next : { ...next, running: true };
     });
 
-    const run = createRun(++runIdRef.current, (error) => {
+    const run = createRun((error) => {
       reportError(error, 'useEffectState cleanup failed', undefined, undefined);
     });
 
-    // An outcome counts only while the run is active and the latest committed
-    // render still asks for it: between a commit with new deps (or enabled:
-    // false) and the cleanup that disposes this run, it must not land.
+    // observe() filters stale errors, including the rejection caused by a
+    // timeout. Values can arrive late because tasks may resolve to cleanups.
     const settle = (ok: boolean, value: unknown): void => {
       const committed = committedRef.current;
-      if (!run.isActive() || !committed.enabled || !depsEqual(committed.deps, deps)) {
+      if ((ok && !run.isActive()) || !committed.enabled || !depsEqual(committed.deps, deps)) {
         return;
       }
 
@@ -303,7 +310,9 @@ export function useEffectState<T>(
       const output = task(run.scope);
 
       if (isPromiseLike<T>(output)) {
-        Promise.resolve(output).then(
+        run.observe(
+          output,
+          options?.timeoutMs,
           (value) => settle(true, value),
           (error: unknown) => settle(false, error)
         );
@@ -311,14 +320,14 @@ export function useEffectState<T>(
         settle(true, output);
       }
     } catch (error) {
-      settle(false, error);
+      if (run.isActive()) settle(false, error);
     }
 
     return run.dispose;
     // React stores the latest committed effect callback, so `task` is always the
     // committed one; `deps` are the caller's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, shouldRun, reloads]);
+  }, runDeps);
 
   // Stable for the lifetime of the component (state is never discarded).
   const [actions] = useState(() => ({

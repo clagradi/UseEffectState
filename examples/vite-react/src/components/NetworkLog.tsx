@@ -13,8 +13,8 @@ export function NetworkLog() {
         </button>
       </header>
       <p className="hint">
-        Every simulated request. <span className="badge aborted">aborted</span> means the run that
-        started it ended first (deps changed, reload, unmount or StrictMode&apos;s extra mount).
+        <span className="badge aborted">aborted</span> means the run ended early.
+        {' '}<span className="badge timeout">timeout</span> means the request reached its time limit.
       </p>
       {entries.length === 0 ? (
         <p className="hint">No requests yet.</p>
