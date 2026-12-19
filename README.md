@@ -5,9 +5,9 @@
 [![bundle size](https://img.shields.io/bundlephobia/minzip/@clagradi/effect-runtime)](https://bundlephobia.com/package/@clagradi/effect-runtime)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/clagradi/UseEffectState/blob/main/LICENSE)
 
-**`@clagradi/effect-runtime`: async effects for React that cancel, clean up and race correctly.**
-Tiny, dependency-free, typed, React 18 and 19, StrictMode-, SSR- and `<Activity>`-safe.
-(Not related to the Effect-TS library.)
+**Async effects for React 18 and 19.** Load data, cancel superseded work and put a time
+limit on slow requests. Includes TypeScript types and supports StrictMode, SSR and React 19
+`<Activity>`. No runtime dependencies beyond React.
 
 ```tsx
 import { useEffectState } from '@clagradi/effect-runtime';
@@ -17,7 +17,7 @@ function UserCard({ userId }: { userId: string }) {
     const response = await fetch(`/api/users/${userId}`, { signal });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return (await response.json()) as User;
-  }, [userId]);
+  }, [userId], { timeoutMs: 8_000 });
 
   if (user.status === 'error') return <ErrorMessage error={user.error} retry={user.reload} />;
   if (user.status === 'pending') return <button onClick={user.cancel}>Cancel loading</button>;
@@ -26,17 +26,20 @@ function UserCard({ userId }: { userId: string }) {
 }
 ```
 
-- **No races.** Every run gets its own `AbortSignal`; outcomes of runs that ended are ignored.
-- **No leaks.** Runs are aborted on re-run and unmount; cleanups run in LIFO order, even when they arrive late.
-- **No stale UI.** When deps change, `useEffectState` is `pending` in the same render: a previous result is never shown as the result for new deps.
-- **No stale closures.** The latest committed task always runs; deps only decide *when*.
-- **No swallowed errors.** Task and cleanup errors are reported (or stored in state), cancellations are not.
+- **Load data** with `useEffectState`. Changing dependencies shows the new pending state in
+  the same render. Refreshing the same data keeps it on screen.
+- **Manage resources** with `useEffectTask` or `useLayoutEffectTask`. Each run gets an
+  `AbortSignal`, a guarded `commit()` and cleanups that run in reverse order.
+- **Handle a stalled request** with [`timeoutMs`](#timeouts). You get a `TimeoutError`
+  even when an API ignores the signal. Manual cancellation stays silent.
+- **Keep callbacks current** with `useEvent`. The same function calls the latest committed handler.
 
 ## Contents
 
 - [Install](#install)
 - [Why](#why)
 - [`useEffectState`](#useeffectstate)
+- [Timeouts](#timeouts)
 - [`useEffectTask` and `useLayoutEffectTask`](#useeffecttask-and-uselayouteffecttask)
 - [The task scope](#the-task-scope)
 - [`useEvent`](#useevent)
@@ -136,6 +139,7 @@ if (status === 'success') data.map(/* data: Todo[] */);
 | `enabled`          | `true`      | When `false` the task does not run: a run in flight is aborted, `reload()` does nothing, `pending` becomes `idle`. Other values go through `Boolean()`. |
 | `placeholderData`  | `undefined` | `data` while there is no outcome for the current deps. Captured when the hook enters new deps (mount and each deps change), so a value derived from props stays right. With it, `data` is typed `T` instead of `T \| undefined`. |
 | `keepPreviousData` | `false`     | On deps change, keep the data on screen (with `isPlaceholderData: true`) until the new run settles, instead of switching to `placeholderData`. Never carries data into `idle`. |
+| [`timeoutMs`](#timeouts) | off | Maximum time in milliseconds to wait for each async result. |
 
 There are no `onSuccess` / `onError` callbacks: the task body is already the place for side
 effects of a run, and errors live in `error`.
@@ -146,7 +150,7 @@ effects of a run, and errors live in `error`.
 | ---------------------------------- | -------------------------------------------- | ------------------------------------------------- | ----------- |
 | mount (enabled)                    | `pending`                                    | `placeholderData`                                 | `true`      |
 | run resolves                       | `success`                                    | result                                            | `false`     |
-| run rejects                        | `error`                                      | unchanged                                         | `false`     |
+| run rejects or times out           | `error`                                      | unchanged                                         | `false`     |
 | deps change (same render)          | `pending`                                    | `placeholderData`, or the data on screen with `keepPreviousData` | `true` |
 | `reload()` while enabled           | `pending` if `idle`, otherwise unchanged       | unchanged                                         | `true`      |
 | `cancel()` during a run            | `idle` if `pending`, otherwise unchanged       | captured placeholder if pending, otherwise unchanged | `false` |
@@ -162,6 +166,49 @@ re-enable it. Use `enabled: false` to prevent new requests across dependency cha
 Late results and errors are ignored even if the task ignores its signal or settles in the same
 React batch after `cancel()` or `reload()`. Pass `signal` to the underlying operation to stop
 the work itself. When you call both controls in one batch, the last call wins.
+
+## Timeouts
+
+Pass `timeoutMs` when a request could leave your UI waiting indefinitely. This example keeps the
+last report on screen if a refresh takes more than five seconds.
+
+```tsx
+function Report({ id }: { id: string }) {
+  const report = useEffectState(async ({ signal }) => {
+    const response = await fetch(`/reports/${id}`, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.text();
+  }, [id], { timeoutMs: 5_000 });
+
+  const timedOut = report.error instanceof Error && report.error.name === 'TimeoutError';
+  return (
+    <section aria-busy={report.isRunning}>
+      {report.data !== undefined && <pre>{report.data}</pre>}
+      {report.status === 'error' && !report.isRunning && (
+        <p role="alert">{timedOut ? 'The report took too long.' : 'Could not load the report.'}</p>
+      )}
+      {report.isRunning
+        ? <button onClick={report.cancel}>Cancel</button>
+        : <button onClick={report.reload}>{report.status === 'success' ? 'Refresh' : 'Retry'}</button>}
+    </section>
+  );
+}
+```
+
+- Each run gets a fresh timer. A positive finite number enables it. Omitting the option, `0`,
+  negative numbers, `NaN` and `Infinity` leave it off. A changed option applies on the next run.
+  Include it in `deps` if changing it should restart the task immediately.
+- Only the returned promise is timed. Synchronous code cannot be interrupted. On timeout the
+  runtime aborts the signal and runs cleanups. Pass `signal` to the underlying operation so
+  it can stop too. A late value or rejection cannot replace the timeout.
+- `useEffectState` keeps `data`, sets `status` to `'error'` and sets `isRunning` to `false`.
+  The error is an `Error` named `TimeoutError`. Calling `reload()` tries again.
+- `useEffectTask` and `useLayoutEffectTask` report the timeout once through their error handler.
+  Resolving the setup promise clears the timer, so a connected subscription can stay open.
+  A cleanup returned after a timeout still runs once. For a long-running loop, the timeout
+  covers the entire returned promise, including any calls to `sleep()`.
+
+Try **Slow refresh** in the [playground](#playground), then choose **Retry**.
 
 ## `useEffectTask` and `useLayoutEffectTask`
 
@@ -198,18 +245,19 @@ useEffectTask(async ({ signal, commit }) => {
 | ----------- | -------------------------------------------------------------------------------------------------------------- |
 | `onError`   | Receives errors thrown by the task and by cleanups. Without it they surface like errors in a plain effect: through the global `reportError` in browsers (reaching `window.onerror`, error monitoring and dev overlays), `ErrorUtils.reportError` on React Native, otherwise `console.error`. The latest value is always used. |
 | `debugName` | Labels this hook in console messages. With it, errors handed to `reportError` / `ErrorUtils` also get a labelled `console.warn`. |
+| [`timeoutMs`](#timeouts) | Time limit for async setup in milliseconds. Off by default. |
 | `layout`    | **Deprecated**, use `useLayoutEffectTask`. Read once on mount.                                                   |
 
 ## The task scope
 
 All hooks pass the same scope to the task. A *run* starts when the effect fires and ends when it is
-disposed: deps change, `reload()`, `cancel()`, `enabled: false`, `<Activity>` hiding the component, or unmount.
+disposed on a dependency change, `reload()`, `cancel()`, `enabled: false`, timeout, `<Activity>` hiding the component, or unmount.
 Its members are plain functions, so destructuring them is safe.
 
 | Member          | Description                                                                                                                         |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `signal`        | `AbortSignal` aborted when the run ends (reason: an `AbortError`, "The effect run ended."). Pass it to `fetch`, `axios`, ...      |
-| `isActive()`    | `true` until the run ends.                                                                                                          |
+| `signal`        | Aborted with `AbortError` when the run ends normally, or with the same `TimeoutError` the hook reports if the timer expires. Pass it to `fetch` or other abortable APIs. |
+| `isActive()`    | Becomes false as soon as the run is superseded or disposed. |
 | `commit(fn)`    | Calls `fn` only if the run is still active. Use it around state updates after an `await`.                                          |
 | `onCleanup(fn)` | Registers a cleanup. Cleanups run in reverse order (LIFO) when the run ends; registering after that runs `fn` immediately. Returns a function that runs `fn` early (at most once) and unregisters it. |
 | `sleep(ms)`     | Abortable delay: resolves after `ms`, rejects with the abort reason when the run ends. `await sleep(300)` first = debounce.        |
@@ -400,7 +448,9 @@ if (user.status === 'error') throw user.error;
   effect code.)
 - **Concurrent rendering**: the task that runs is always the latest *committed* one, and late
   callbacks read the latest committed options, so renders that React throws away never leak in.
-  A deps change is applied during the render itself and commits once.
+  A deps change is applied during the render itself and commits once. A superseded scope stops
+  accepting `commit()` calls before child layout effects run, even if React still has to run
+  passive cleanup. A suspended replacement that hasn't committed leaves the existing scope live.
 - **SSR and hydration**: effects never run on the server. `useEffectState` renders `pending` (or
   `idle` when disabled) with `placeholderData`, so hydration matches; the task starts on the client.
 - **`<Activity mode="hidden">`** (React 19.2+): hiding a subtree ends its runs (signal aborted,
@@ -474,9 +524,9 @@ written as functions that return a promise do not trigger it, for example
 
 ## Playground
 
-The [example app](./examples/vite-react) shows every feature against a simulated API with random
-latency and a live network log, including a side-by-side race between naive `useEffect` and
-`useEffectState`.
+The [example app](https://github.com/clagradi/UseEffectState/tree/main/examples/vite-react)
+uses a simulated API with a live network log. Compare out-of-order responses with plain
+`useEffect` and `useEffectState`, or trigger a timeout and retry without losing the last profile.
 
 ```bash
 cd examples/vite-react

@@ -11,10 +11,10 @@ describe('server rendering', () => {
     const task = vi.fn();
 
     function Page() {
-      useEffectTask(task, []);
-      useLayoutEffectTask(task, []);
+      useEffectTask(task, [], { timeoutMs: 10 });
+      useLayoutEffectTask(task, [], { timeoutMs: 10 });
       useEffectTask(task, [], { layout: true });
-      const user = useEffectState(async () => 'data', []);
+      const user = useEffectState(async () => 'data', [], { timeoutMs: 10 });
       const disabled = useEffectState(async () => 'data', [], { enabled: false });
       const seeded = useEffectState(async () => ['fresh'], [], { placeholderData: ['initial'] });
       const onClick = useEvent(() => undefined);

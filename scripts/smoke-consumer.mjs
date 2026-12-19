@@ -56,9 +56,9 @@ for (const method of ['error', 'warn']) {
 function Probe() {
   lib.useEffectTask(async ({ signal }) => {
     await Promise.resolve(signal);
-  }, []);
-  lib.useLayoutEffectTask(() => undefined, []);
-  const state = lib.useEffectState(async () => 42, []);
+  }, [], { timeoutMs: 200 });
+  lib.useLayoutEffectTask(() => undefined, [], { timeoutMs: 200 });
+  const state = lib.useEffectState(async () => 42, [], { timeoutMs: 200 });
   if (typeof state.cancel !== 'function') throw new Error('Missing useEffectState.cancel');
   const onClick = lib.useEvent(() => state.status);
   return React.createElement('button', { onClick }, state.status);

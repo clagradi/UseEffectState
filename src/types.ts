@@ -20,12 +20,13 @@ export type EffectTaskCleanup = () => void;
 export interface EffectTaskScope {
   /**
    * Aborted when this run ends, with an `AbortError` ("The effect run ended.")
-   * as its reason. Pass it to `fetch` and other abortable APIs.
+   * as its reason, or a `TimeoutError` when `timeoutMs` expires. Pass it to
+   * `fetch` and other abortable APIs.
    */
   readonly signal: AbortSignal;
   /** Sequential id of this run within the hook instance (1, 2, 3, ...). */
   readonly runId: number;
-  /** `true` while this run is the current one and has not been disposed. */
+  /** False as soon as a new commit replaces the run, even before passive cleanup. */
   readonly isActive: () => boolean;
   /**
    * Runs `fn` only if this run is still active, so stale async work can never

@@ -10,13 +10,23 @@ const RUN_ENDED = 'The effect run ended.';
 export interface Run {
   readonly scope: EffectTaskScope;
   readonly signal: AbortSignal;
-  /** True until the run is disposed (re-run, unmount, reload, disable). */
+  /** False as soon as the owner replaces the run, even before passive cleanup. */
   isActive(): boolean;
   /**
    * Registers a cleanup. Cleanups run in reverse registration order (LIFO) when
    * the run is disposed; registering after disposal runs the cleanup at once.
    */
   addCleanup(cleanup: EffectTaskCleanup): void;
+  /**
+   * Observe the task's promise until it settles or times out. Always deliver
+   * late values (a task may return a cleanup), but only report current errors.
+   */
+  observe<T>(
+    promise: PromiseLike<T>,
+    timeoutMs: number | undefined,
+    fulfill: (value: T) => void,
+    reject: (error: unknown) => void
+  ): void;
   /** Ends the run: marks it inactive, aborts the signal, then runs the cleanups. Idempotent. */
   dispose(): void;
 }
@@ -31,21 +41,38 @@ export function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
 
 const noop = (): void => undefined;
 
+/** Chain long delays. At most one timer is live, even between chunks. */
+function schedule(ms: number, done: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  const next = (): void => {
+    const delay = Math.min(ms, MAX_TIMEOUT);
+    ms -= delay;
+    timer = setTimeout(ms > 0 ? next : done, delay);
+  };
+  next();
+  return () => clearTimeout(timer);
+}
+
 /**
  * Creates one run of a task: its own AbortController, cleanup stack and the
  * scope object handed to user code. Framework-agnostic; the hooks decide when
  * a run starts and when it is disposed.
  *
  * @param reportCleanupError receives errors thrown by cleanups (never swallowed).
+ * @param isCurrent whether the committed owner still asks for this run.
  */
-export function createRun(runId: number, reportCleanupError: (error: unknown) => void): Run {
+export function createRun(
+  runId: number,
+  reportCleanupError: (error: unknown) => void,
+  isCurrent: () => boolean = () => true
+): Run {
   const controller = new AbortController();
   const signal = controller.signal;
   // One entry per registration, so the same function can be registered twice.
   const cleanups: Array<{ fn: EffectTaskCleanup }> = [];
   let disposed = false;
 
-  const isActive = (): boolean => !disposed;
+  const isActive = (): boolean => !disposed && isCurrent();
 
   const runCleanup = (cleanup: EffectTaskCleanup): void => {
     try {
@@ -85,17 +112,48 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
     };
   };
 
-  const dispose = (): void => {
+  const dispose = (reason?: Error): void => {
     if (disposed) {
       return;
     }
 
     disposed = true;
-    controller.abort(createAbortError(RUN_ENDED));
+    controller.abort(reason ?? createAbortError(RUN_ENDED));
 
     while (cleanups.length > 0) {
       runCleanup((cleanups.pop() as { fn: EffectTaskCleanup }).fn);
     }
+  };
+
+  const observe: Run['observe'] = (output, timeoutMs, fulfill, reject) => {
+    const promise = Promise.resolve(output);
+    let clear = noop;
+
+    if (timeoutMs !== undefined && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+      // The timer belongs only to async setup. On settlement, unregister it
+      // without disposing the resources the task successfully established.
+      clear = onCleanup(
+        schedule(timeoutMs, () => {
+          if (!isActive()) return;
+          const error = new Error(`The effect task timed out after ${timeoutMs} ms.`);
+          error.name = 'TimeoutError';
+          dispose(error);
+          // A cleanup can synchronously unmount or replace this owner.
+          if (isCurrent()) reject(error);
+        })
+      );
+    }
+
+    promise.then(
+      (value) => {
+        clear();
+        fulfill(value);
+      },
+      (error: unknown) => {
+        clear();
+        if (isActive()) reject(error);
+      }
+    );
   };
 
   const sleep = (ms: number): Promise<void> =>
@@ -105,34 +163,18 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
         return;
       }
 
-      let timer: ReturnType<typeof setTimeout> | undefined;
-
+      const delay = Math.max(Number(ms) || 0, 0);
+      const finish = (): void => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const clear = delay === Infinity ? noop : schedule(delay, finish);
       const onAbort = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
+        clear();
         reject(abortReasonOf(signal));
       };
 
       signal.addEventListener('abort', onAbort, { once: true });
-
-      // Chain long delays instead of resolving early at the host timer limit.
-      // Only one timer is live, so abort also works between chunks.
-      let remaining = Math.max(Number(ms) || 0, 0);
-      const schedule = (): void => {
-        const delay = Math.min(remaining, MAX_TIMEOUT);
-        remaining -= delay;
-        timer = setTimeout(() => {
-          if (remaining > 0) {
-            schedule();
-            return;
-          }
-          signal.removeEventListener('abort', onAbort);
-          resolve();
-        }, delay);
-      };
-
-      if (remaining !== Infinity) schedule();
     });
 
   const scope: EffectTaskScope = {
@@ -140,7 +182,7 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
     runId,
     isActive,
     commit: (fn) => {
-      if (!disposed) {
+      if (isActive()) {
         fn();
       }
     },
@@ -155,6 +197,7 @@ export function createRun(runId: number, reportCleanupError: (error: unknown) =>
     addCleanup: (cleanup) => {
       onCleanup(cleanup);
     },
+    observe,
     dispose
   };
 }

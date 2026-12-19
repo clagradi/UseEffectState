@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCommitPhaseEffect, useIsomorphicLayoutEffect } from './internal/environment';
 import { isAbortError, reportError } from './internal/errors';
-import { createRun, isPromiseLike } from './internal/run';
+import { isPromiseLike } from './internal/run';
+import { useRunFactory } from './internal/useRunFactory';
 import type { DependencyList, EffectTaskCleanup, EffectTaskScope } from './types';
 import { useEvent } from './useEvent';
 
@@ -15,6 +16,12 @@ export type EffectTask = (
 ) => void | EffectTaskCleanup | PromiseLike<void | EffectTaskCleanup>;
 
 export interface UseEffectTaskOptions {
+  /**
+   * Maximum wait for async setup, in milliseconds. A timeout aborts the
+   * run, cleans up and reports a TimeoutError. An established subscription
+   * stays live. Only positive finite numbers enable it. Read at run start.
+   */
+  timeoutMs?: number | undefined;
   /**
    * Receives errors thrown by the task and by its cleanups. Without it they
    * surface like errors thrown in a plain effect: through the global
@@ -46,7 +53,7 @@ function useTaskRunner(
 ): void {
   const runTask = useEvent(task);
   const optionsRef = useRef(options);
-  const runIdRef = useRef(0);
+  const createRun = useRunFactory(deps);
   const warnedRef = useRef(false);
 
   useCommitPhaseEffect(() => {
@@ -74,10 +81,13 @@ function useTaskRunner(
       reportError(error, `${hookName} ${what}`, current?.debugName, current?.onError);
     };
 
-    const run = createRun(++runIdRef.current, (error) => report('cleanup failed', error));
+    const run = createRun((error) => report('cleanup failed', error));
+    const timeoutMs = optionsRef.current?.timeoutMs;
 
     const reportTaskError = (error: unknown): void => {
-      if (run.isActive() && !isAbortError(error, run.signal)) {
+      // observe() filters late rejections and reports the timeout itself
+      // after abort. That intentional TimeoutError is also signal.reason.
+      if (!isAbortError(error)) {
         report('task failed', error);
       }
     };
@@ -88,15 +98,18 @@ function useTaskRunner(
       if (typeof output === 'function') {
         run.addCleanup(output);
       } else if (isPromiseLike<void | EffectTaskCleanup>(output)) {
-        Promise.resolve(output).then((cleanup) => {
-          // A cleanup that arrives after the run ended is executed immediately.
-          if (typeof cleanup === 'function') {
-            run.addCleanup(cleanup);
-          }
-        }, reportTaskError);
+        run.observe(
+          output,
+          timeoutMs,
+          (cleanup) => {
+            // A cleanup that arrives after the run ended is executed immediately.
+            if (typeof cleanup === 'function') run.addCleanup(cleanup);
+          },
+          reportTaskError
+        );
       }
     } catch (error) {
-      reportTaskError(error);
+      if (run.isActive()) reportTaskError(error);
     }
 
     return run.dispose;
