@@ -16,7 +16,7 @@ npm run dev
 then serves the library **source** (`../../src`) through a Vite alias, so library edits show up
 immediately; `npm run build` always uses the installed package. To build against unreleased
 changes, run the consumer smoke test from the repository root: it installs the packed tarball
-here and builds the app.
+in a temporary copy and builds the app, leaving this folder unchanged.
 
 ```bash
 npm run smoke:consumer
@@ -36,4 +36,4 @@ npm run smoke:consumer
 ## Notes
 
 - This folder is not published to npm (the root package ships only `dist/`).
-- CI installs the packed tarball here and runs `typecheck` + `build` to verify the consumer path.
+- CI installs the packed tarball in a temporary copy and runs `typecheck` + `build` to verify the consumer path.
