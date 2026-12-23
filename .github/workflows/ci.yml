@@ -144,4 +144,15 @@ jobs:
             echo "::error::Expected exactly one tarball, found ${#tarballs[@]}"
             exit 1
           fi
-          npm publish --dry-run "${tarballs[0]}"
+          manifest="$(tar -xOzf "${tarballs[0]}" package/package.json)"
+          name="$(node -p 'JSON.parse(process.argv[1]).name' "$manifest")"
+          version="$(node -p 'JSON.parse(process.argv[1]).version' "$manifest")"
+          args=()
+          # npm checks version collisions even in dry runs. Between releases,
+          # validate the same tarball against an empty cache. New versions keep
+          # the registry checks, and publish.yml always verifies the live version.
+          if [[ "$(npm view "$name@$version" version 2>/dev/null)" == "$version" ]]; then
+            echo "$name@$version is already published. Running the dry run offline."
+            args+=(--offline --cache "$(mktemp -d)")
+          fi
+          npm publish --dry-run "${args[@]}" "${tarballs[0]}"
